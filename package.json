@@ -2,7 +2,7 @@
   "name": "code-atlas",
   "displayName": "Code Atlas",
   "description": "Đọc một codebase Python/shell, vẽ hệ thống theo từng bộ phận và từng bước, chỉ ra đầu vào/đầu ra, vị trí code, và hỏi Claude để tối ưu hoặc thiết kế lại.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "xx-pumpkin-xx",
   "license": "MIT",
   "repository": {

@@ -33,6 +33,7 @@ theme = {
     "--vscode-focusBorder": "#0078d4",
     "--vscode-button-background": "#0078d4",
     "--vscode-textCodeBlock-background": "#2b2b2b" if dark else "#f3f3f3",
+    "--vscode-widget-border": "#313131" if dark else "#e5e5e5",
 }
 style = ":root{" + ";".join(f"{k}:{v}" for k, v in theme.items()) + "}"
 html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">

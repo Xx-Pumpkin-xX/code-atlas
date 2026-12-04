@@ -181,6 +181,7 @@
     // virtual nodes so long edges get their own lane instead of crossing boxes
     const chains = new Map(); // edge index -> [from, v1, v2, ..., to]
     const virt = new Set();
+    const vTarget = new Map(); // virtual node -> the real node its edge ends at (for tie-breaking)
     const preds = new Map(ids.map((id) => [id, []]));
     real.forEach((e, i) => {
       const forward = !back.has(e.from + "→" + e.to) && rank.get(e.to) > rank.get(e.from);
@@ -189,6 +190,7 @@
         for (let r = rank.get(e.from) + 1; r < rank.get(e.to); r++) {
           const v = `__v${i}_${r}`;
           virt.add(v);
+          vTarget.set(v, e.to);
           rank.set(v, r);
           preds.set(v, [chain[chain.length - 1]]);
           chain.push(v);
@@ -210,7 +212,8 @@
         const ps = (preds.get(x) || []).filter((q) => pos.has(q));
         return ps.length ? ps.reduce((s, q) => s + pos.get(q), 0) / ps.length : 0.5 + (idx.has(x) ? idx.get(x) / 1e4 : 0);
       };
-      row.sort((a, b) => bary(a) - bary(b) || (idx.get(a) ?? 1e9) - (idx.get(b) ?? 1e9));
+      const order = (x) => (idx.has(x) ? idx.get(x) : idx.get(vTarget.get(x)) - 0.5);
+      row.sort((a, b) => bary(a) - bary(b) || order(a) - order(b));
       const nReal = row.filter((x) => !virt.has(x)).length;
       const chunks = nReal > maxPerRow && !row.some((x) => virt.has(x)) ? Math.ceil(nReal / maxPerRow) : 1;
       for (let c = 0; c < chunks; c++) {
@@ -222,135 +225,136 @@
     return { rows: finalRows, back, virt, chains, real };
   }
 
+  const PALETTE = ["blue", "green", "orange", "purple", "red", "yellow"];
+  const FALLBACK = { blue: "#3794ff", green: "#89d185", orange: "#d18616", purple: "#b180d7", red: "#f14c4c", yellow: "#cca700" };
+  const colorOf = (i) => `var(--vscode-charts-${PALETTE[i % PALETTE.length]}, ${FALLBACK[PALETTE[i % PALETTE.length]]})`;
+
+  // rounded orthogonal connector from (x0,y0) down to (x1,y1), turning at height my
+  function elbow(x0, y0, x1, y1, my) {
+    if (Math.abs(x0 - x1) < 1) return `M${x0} ${y0} V${y1}`;
+    const r = Math.min(8, Math.abs(x1 - x0) / 2, Math.abs(my - y0), Math.abs(y1 - my));
+    const dir = x1 > x0 ? 1 : -1;
+    return `M${x0} ${y0} V${my - r} Q${x0} ${my} ${x0 + dir * r} ${my} H${x1 - dir * r} Q${x1} ${my} ${x1} ${my + r} V${y1}`;
+  }
+
   function drawGraph(nodes, edges, opts) {
-    const W = opts.nodeW || 240;
-    const H = opts.nodeH || 84;
-    const VW = 26; // virtual node lane width
-    const gapX = 26;
-    const gapY = opts.gapY || 62;
+    const W = opts.nodeW || 210;
+    const H = opts.nodeH || 66;
+    const VW = 14;
+    const gapX = 30;
+    const gapY = opts.gapY || 58;
     const { rows, virt, chains, real } = layout(nodes, edges, opts.maxPerRow || 3);
     const widthOf = (id) => (virt.has(id) ? VW : W);
     const rowW = (row) => row.reduce((s, id) => s + widthOf(id), 0) + gapX * (row.length - 1);
-    const width = Math.max(W, ...rows.map(rowW)) + 2 * gapX + 30;
+    const width = Math.max(W, ...rows.map(rowW)) + 40;
     const xy = new Map();
     rows.forEach((row, r) => {
       let x = (width - rowW(row)) / 2;
       row.forEach((id) => {
-        xy.set(id, { x, y: 16 + r * (H + gapY), w: widthOf(id) });
+        xy.set(id, { x, y: 12 + r * (H + gapY), w: widthOf(id) });
         x += widthOf(id) + gapX;
       });
     });
-    const height = 16 + rows.length * (H + gapY) - gapY + 20;
+    const height = 12 + rows.length * (H + gapY) - gapY + 16;
+    // ports: spread the edges leaving/entering a box along its bottom/top edge, ordered by the other end
+    const outs = new Map();
+    const ins = new Map();
+    real.forEach((e, i) => {
+      const ch = chains.get(i);
+      if (!xy.get(e.from) || !xy.get(e.to) || xy.get(e.to).y <= xy.get(e.from).y) return;
+      (outs.get(e.from) || outs.set(e.from, []).get(e.from)).push({ i, other: ch[1] });
+      (ins.get(e.to) || ins.set(e.to, []).get(e.to)).push({ i, other: ch[ch.length - 2] });
+    });
+    const port = new Map();
+    const cxOf = (id) => xy.get(id).x + xy.get(id).w / 2;
+    for (const [id, list] of outs) {
+      list.sort((a, b) => cxOf(a.other) - cxOf(b.other));
+      const p = xy.get(id);
+      list.forEach((o, k) => port.set("o" + o.i, p.x + (p.w * (k + 1)) / (list.length + 1)));
+    }
+    for (const [id, list] of ins) {
+      list.sort((a, b) => cxOf(a.other) - cxOf(b.other));
+      const p = xy.get(id);
+      list.forEach((o, k) => port.set("i" + o.i, p.x + (p.w * (k + 1)) / (list.length + 1)));
+    }
     let svg = `<svg class="graph" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${esc(opts.label || "diagram")}">`;
-    svg += `<defs><marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrowhead"/></marker></defs>`;
+    svg += `<defs><marker id="arw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L9 5L0 9z" class="arrowhead"/></marker></defs>`;
     const labels = [];
-    const cx = (id) => xy.get(id).x + xy.get(id).w / 2;
     real.forEach((e, i) => {
       const chain = chains.get(i);
       const a = xy.get(e.from);
       const b = xy.get(e.to);
       if (!a || !b) return;
-      let d;
+      let d = "";
       let lab;
       if (b.y > a.y) {
-        // through the chain: bottom of source -> each virtual lane -> top of target
-        const pts = [[cx(e.from), a.y + H]];
-        chain.slice(1, -1).forEach((v) => {
-          const p = xy.get(v);
-          pts.push([cx(v), p.y], [cx(v), p.y + H]);
-        });
-        pts.push([cx(e.to), b.y - 2]);
-        d = `M${pts[0][0]} ${pts[0][1]}`;
-        for (let k = 1; k < pts.length; k++) {
-          const [x0, y0] = pts[k - 1];
-          const [x1, y1] = pts[k];
-          if (x0 === x1) d += ` L${x1} ${y1}`;
-          else {
-            const my = (y0 + y1) / 2;
-            d += ` C${x0} ${my}, ${x1} ${my}, ${x1} ${y1}`;
-          }
+        const pts = [port.get("o" + i) ?? cxOf(e.from)];
+        chain.slice(1, -1).forEach((v) => pts.push(cxOf(v)));
+        pts.push(port.get("i" + i) ?? cxOf(e.to));
+        for (let k = 0; k < pts.length - 1; k++) {
+          const y0 = k === 0 ? a.y + H : xy.get(chain[k]).y + H;
+          const y1 = k === pts.length - 2 ? b.y - 1 : xy.get(chain[k + 1]).y;
+          // stagger the turn height a little per edge so parallel runs do not sit on top of each other
+          const my = (y0 + y1) / 2 + ((i % 5) - 2) * 4;
+          d += (k ? " " : "") + elbow(pts[k], y0, pts[k + 1], y1, my).replace(/^M/, k ? "L" : "M");
+          if (k === pts.length - 2) lab = { x: pts[k + 1], y: b.y - 14 };
         }
-        // label beside the last segment, just above the target (never on a box)
-        const [lx0, ly0] = pts[pts.length - 2];
-        const [lx1, ly1] = pts[pts.length - 1];
-        lab = { x: (lx0 + lx1) / 2, y: (ly0 + ly1) / 2 };
-      } else if (b.y === a.y) {
-        const right = b.x > a.x;
-        const y = a.y + H / 2;
-        const x1 = right ? a.x + a.w : a.x;
-        const x2 = right ? b.x - 2 : b.x + b.w + 2;
-        d = `M${x1} ${y} L${x2} ${y}`;
-        lab = { x: (x1 + x2) / 2, y: y - 10 };
       } else {
+        // same row or back edge: loop round the right side
         const x1 = a.x + a.w;
         const y1 = a.y + H / 2;
         const x2 = b.x + b.w;
         const y2 = b.y + H / 2;
-        const bx = Math.min(width - 6, Math.max(x1, x2) + 24);
-        d = `M${x1} ${y1} C${bx} ${y1}, ${bx} ${y2}, ${x2 + 2} ${y2}`;
-        lab = { x: bx, y: (y1 + y2) / 2 };
+        const bx = Math.max(x1, x2) + 18;
+        d = `M${x1} ${y1} H${bx - 8} Q${bx} ${y1} ${bx} ${y1 + (y2 > y1 ? 8 : -8)} V${y2 + (y2 > y1 ? -8 : 8)} Q${bx} ${y2} ${bx - 8} ${y2} H${x2 + 1}`;
+        lab = { x: bx + 4, y: (y1 + y2) / 2 };
       }
-      svg += `<path d="${d}" class="edge${e.dim ? " dim" : ""}" marker-end="url(#arw)"><title>${esc(e.label || "")}</title></path>`;
-      if (e.label) labels.push({ ...lab, t: trunc(e.label, 30) });
+      const ends = `data-from="${esc(e.from)}" data-to="${esc(e.to)}"`;
+      svg += `<path d="${d}" class="edge${e.dim ? " dim" : ""}" ${ends} marker-end="url(#arw)"/>`;
+      svg += `<path d="${d}" class="edge-hit" ${ends}><title>${esc(e.label || "")}</title></path>`;
+      if (e.label) labels.push({ ...lab, t: trunc(e.label, 40), ends });
     });
-    const titleChars = Math.floor((W - 24) / 7.4);
-    const subChars = Math.floor((W - 24) / 6.1);
+    const titleChars = Math.floor((W - 30) / 7.2);
+    const subChars = Math.floor((W - 30) / 6.2);
     nodes.forEach((n) => {
       const p = xy.get(n.id);
       if (!p) return;
       const cls = ["node", n.selected ? "sel" : "", n.kind ? "k-" + n.kind : "", n.bad ? "bad" : ""].join(" ");
-      const tl = wrap(n.title, n.badge ? titleChars - 6 : titleChars, 2);
-      const sl = wrap(n.sub, subChars, tl.length > 1 ? 2 : 3);
-      svg += `<g class="${cls}" data-nav="${esc(n.nav)}" data-id="${esc(n.id)}" tabindex="0"><title>${esc((n.title || "") + (n.tip ? "\n" + n.tip : ""))}</title>`;
-      svg += `<rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8"/>`;
+      const tl = wrap(n.title, titleChars - (n.badge ? 5 : 0), 2);
+      const sl = wrap(n.sub, subChars, tl.length > 1 ? 1 : 2);
+      svg += `<g class="${cls}" data-nav="${esc(n.nav)}" data-id="${esc(n.id)}" tabindex="0"${n.color ? ` style="--c:${n.color}"` : ""}><title>${esc((n.title || "") + (n.tip ? "\n\n" + n.tip : ""))}</title>`;
+      svg += `<rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="6" class="box"/>`;
+      svg += `<rect x="${p.x}" y="${p.y + 6}" width="3" height="${H - 12}" rx="1.5" class="stripe"/>`;
       if (n.badge) svg += `<text x="${p.x + W - 10}" y="${p.y + 19}" class="badge" text-anchor="end">${esc(n.badge)}</text>`;
-      tl.forEach((l, i) => (svg += `<text x="${p.x + 12}" y="${p.y + 20 + i * 16}" class="t">${esc(l)}</text>`));
-      const y0 = p.y + 20 + tl.length * 16 + 3;
-      sl.forEach((l, i) => (svg += `<text x="${p.x + 12}" y="${y0 + i * 14}" class="s">${esc(l)}</text>`));
+      tl.forEach((l, i) => (svg += `<text x="${p.x + 14}" y="${p.y + 21 + i * 16}" class="t">${esc(l)}</text>`));
+      const y0 = p.y + 21 + tl.length * 16 + 2;
+      sl.forEach((l, i) => (svg += `<text x="${p.x + 14}" y="${y0 + i * 14}" class="s">${esc(l)}</text>`));
       svg += `</g>`;
     });
-    // labels: keep them off each other (and off boxes) by nudging up/down in small steps
-    const boxes = [];
-    nodes.forEach((n) => {
-      const q = xy.get(n.id);
-      if (q) boxes.push({ x0: q.x, x1: q.x + W, y0: q.y, y1: q.y + H });
+    labels.forEach((l) => {
+      const w = l.t.length * 6.1 + 12;
+      const x = Math.min(Math.max(4, l.x - w / 2), width - w - 4);
+      svg += `<g class="elabel" ${l.ends}><rect x="${x}" y="${l.y - 11}" width="${w}" height="17" rx="8"/><text x="${x + w / 2}" y="${l.y + 1}" text-anchor="middle">${esc(l.t)}</text></g>`;
     });
-    const placed = [];
-    const hit = (r) => placed.concat(boxes).some((o) => r.x0 < o.x1 && r.x1 > o.x0 && r.y0 < o.y1 && r.y1 > o.y0);
-    labels
-      .sort((a, b) => a.y - b.y || a.x - b.x)
-      .forEach((l) => {
-        const w = l.t.length * 5.6 + 6;
-        let x = l.x + 6;
-        if (x + w > width - 4) x = Math.max(4, l.x - 6 - w);
-        let best = null;
-        for (const dy of [0, -13, 13, -26, 26, -39, 39]) {
-          const r = { x0: x - 2, x1: x + w, y0: l.y + dy - 9, y1: l.y + dy + 4 };
-          if (!hit(r)) {
-            best = { r, dy };
-            break;
-          }
-        }
-        if (!best) best = { r: { x0: x - 2, x1: x + w, y0: l.y - 9, y1: l.y + 4 }, dy: 0 };
-        placed.push(best.r);
-        svg += `<text x="${x}" y="${l.y + best.dy + 1}" class="elabel">${esc(l.t)}</text>`;
-      });
     return svg + `</svg>`;
   }
 
   // ----------------------------------------------------------------------------------------------
   // pieces
   // ----------------------------------------------------------------------------------------------
-  function ioList(items, title) {
-    if (!items || !items.length) return "";
-    return `<h4>${title}</h4><ul class="io">${items
+  const KIND_LABEL = { file: "file", folder: "thư mục", "cli-arg": "tham số", dataset: "dữ liệu", model: "mô hình", "in-memory": "trong bộ nhớ", network: "mạng", config: "cấu hình", figure: "hình" };
+  function ioItems(items) {
+    if (!items || !items.length) return `<p class="muted small">—</p>`;
+    return `<ul class="io">${items
       .map(
         (it) =>
-          `<li><span class="kind k-${esc(it.kind || "x")}">${esc(it.kind || "")}</span> <strong>${esc(it.name)}</strong>${it.detail ? ` — <span class="muted">${esc(it.detail)}</span>` : ""}${(it.refs || [])
-            .map((r) => ` ${refLink(r)}`)
-            .join("")}</li>`
+          `<li><div class="io-name"><span class="kind">${esc(KIND_LABEL[it.kind] || it.kind || "")}</span>${esc(it.name)}${(it.refs || []).map((r) => " " + refLink(r, "↗")).join("")}</div>${it.detail ? `<div class="io-detail">${esc(it.detail)}</div>` : ""}</li>`
       )
       .join("")}</ul>`;
+  }
+  function ioBlock(inputs, outputs) {
+    if (!(inputs || []).length && !(outputs || []).length) return "";
+    return `<div class="io-grid"><div><h4>Đầu vào</h4>${ioItems(inputs)}</div><div><h4>Đầu ra</h4>${ioItems(outputs)}</div></div>`;
   }
 
   function refLink(r, label) {
@@ -367,15 +371,18 @@
 
   function factsForRef(r) {
     const f = files.get(r.file);
-    if (!f) return "";
-    const s = r.start || 1;
-    const e = r.end || s;
+    if (!f) return { chips: "", body: "" };
+    const s0 = r.start || 1;
+    const e0 = r.end || s0;
     const parts = [];
+    const chips = [];
     const sym = r.symbol && symOf(r.file, r.symbol);
-    if (sym && sym.calls_resolved && sym.calls_resolved.length) {
+    const calls = (sym && sym.calls_resolved) || [];
+    if (calls.length) {
+      chips.push(`gọi ${calls.length} hàm`);
       parts.push(
-        `<div><span class="fl">Gọi tới</span> ${sym.calls_resolved
-          .slice(0, 14)
+        `<div><span class="fl">Gọi tới</span>${calls
+          .slice(0, 16)
           .map((k) => {
             const [file, q] = k.split("::");
             const t = symOf(file, q);
@@ -384,54 +391,61 @@
           .join(", ")}</div>`
       );
     }
-    const io = (f.io || []).filter((x) => x.line >= s && x.line <= e && !x.dir_only);
+    const io = (f.io || []).filter((x) => x.line >= s0 && x.line <= e0 && !x.dir_only);
     if (io.length) {
+      const nr = io.filter((x) => x.kind === "read").length;
+      const nw = io.length - nr;
+      chips.push([nr ? `đọc ${nr}` : "", nw ? `ghi ${nw}` : ""].filter(Boolean).join(" · ") + " file");
       parts.push(
-        `<div><span class="fl">Đọc/ghi</span><ul class="mini">${io
-          .slice(0, 12)
-          .map((x) => `<li><span class="rw ${x.kind}">${x.kind === "write" ? "ghi" : "đọc"}</span> <code>${esc(x.api)}</code>(${esc(trunc(x.target || "", 80))}) ${refLink({ file: r.file, start: x.line }, "L" + x.line)}</li>`)
+        `<div><span class="fl">Đọc/ghi file</span><ul class="mini">${io
+          .slice(0, 20)
+          .map((x) => `<li><span class="rw ${x.kind}">${x.kind === "write" ? "ghi" : "đọc"}</span> <code>${esc(trunc(x.target || "", 80))}</code> <span class="muted">${esc(x.api)}</span> ${refLink({ file: r.file, start: x.line }, "L" + x.line)}</li>`)
           .join("")}</ul></div>`
       );
     }
-    const ep = f.entry && f.entry.argparse && f.entry.argparse.length && f.entry.argparse.filter((o) => o.line >= s && o.line <= e);
-    if (ep && ep.length) {
+    const ep = (f.entry && f.entry.argparse ? f.entry.argparse : []).filter((o) => o.line >= s0 && o.line <= e0);
+    if (ep.length) {
+      chips.push(`${ep.length} tham số dòng lệnh`);
       parts.push(
-        `<div><span class="fl">Tham số dòng lệnh</span><ul class="mini">${ep
-          .map((o) => `<li><code>${esc(o.flags.join(", "))}</code>${o.default !== null && o.default !== undefined ? ` = <code>${esc(JSON.stringify(o.default))}</code>` : ""}${o.required ? " <em>bắt buộc</em>" : ""}${o.help ? ` — ${esc(trunc(o.help, 110))}` : ""}</li>`)
-          .join("")}</ul></div>`
+        `<div><span class="fl">Tham số dòng lệnh</span><table class="args">${ep
+          .map((o) => `<tr><td><code>${esc(o.flags.join(", "))}</code></td><td>${o.required ? "<em>bắt buộc</em>" : o.default !== null && o.default !== undefined ? `<code>${esc(JSON.stringify(o.default))}</code>` : ""}</td><td class="muted">${esc(trunc(o.help || "", 100))}</td></tr>`)
+          .join("")}</table></div>`
       );
     }
     const by = (atlas.entrypoints || []).find((x) => x.file === r.file);
-    if (by && by.invoked_by && by.invoked_by.length && (sym ? sym.name === "main" : s <= 2)) {
-      parts.push(`<div><span class="fl">Được chạy bởi</span> ${by.invoked_by.slice(0, 6).map((x) => refLink({ file: x.file, start: x.line })).join(", ")}</div>`);
+    if (by && by.invoked_by && by.invoked_by.length && (sym ? sym.name === "main" : s0 <= 2)) {
+      chips.push(`chạy bởi ${by.invoked_by.length} chỗ`);
+      parts.push(`<div><span class="fl">Được chạy bởi</span>${by.invoked_by.slice(0, 8).map((x) => refLink({ file: x.file, start: x.line })).join(", ")}</div>`);
     }
-    return parts.length ? `<div class="facts">${parts.join("")}</div>` : "";
+    return { chips: chips.map((c) => `<span class="chip">${esc(c)}</span>`).join(""), body: parts.length ? `<div class="facts">${parts.join("")}</div>` : "" };
   }
 
-  function codeRef(r, i) {
+  function codeRef(r) {
     const key = refKey(r);
     const open = openSnips.has(key);
     const snip = snippets.get(key);
+    const facts = factsForRef(r);
     let body = "";
     if (open) {
-      if (!snip || snip === "loading") body = `<div class="muted pad">Đang đọc file…</div>`;
-      else if (snip.error) body = `<div class="err pad">${esc(snip.error)}</div>`;
+      let code;
+      if (!snip || snip === "loading") code = `<div class="muted pad">Đang đọc file…</div>`;
+      else if (snip.error) code = `<div class="err pad">${esc(snip.error)}</div>`;
       else {
         const langOf = files.get(r.file)?.lang || "python";
-        body = `<pre class="code">${snip.lines
+        code = `<pre class="code">${snip.lines
           .map((l, j) => `<span class="ln" data-open="${esc(r.file)}" data-start="${snip.start + j}">${snip.start + j}</span>${highlight(l, langOf)}`)
           .join("\n")}</pre>${snip.end < (r.end || snip.end) ? `<div class="muted pad">… đã cắt bớt, mở trong editor để xem tiếp</div>` : ""}`;
       }
+      body = facts.body + code;
     }
-    return `<div class="ref">
-      <div class="ref-h">
-        ${statusBadge(r)}
-        <button class="link" data-snip="${esc(key)}" data-file="${esc(r.file)}" data-s="${r.start || 1}" data-e="${r.end || ""}">${open ? "▾" : "▸"} <code>${esc(r.file)}</code>${r.symbol ? ` · <strong>${esc(r.symbol)}</strong>` : ""} <span class="muted">L${r.start || "?"}–${r.end || "?"}</span></button>
+    return `<div class="ref${open ? " open" : ""}">
+      <button class="ref-h link" data-snip="${esc(key)}" data-file="${esc(r.file)}" data-s="${r.start || 1}" data-e="${r.end || ""}">
+        <span class="caret">${open ? "▾" : "▸"}</span>${statusBadge(r)}
+        <span class="ref-main"><span class="ref-title">${r.symbol ? `<strong>${esc(r.symbol)}</strong> <span class="muted">trong</span> ` : ""}<code>${esc(r.file)}</code> <span class="muted small">L${r.start || "?"}–${r.end || "?"}</span></span>
+        ${r.note || facts.chips ? `<span class="ref-sub">${r.note ? `<span class="note">${esc(r.note)}</span>` : ""}${facts.chips}</span>` : ""}</span>
         <span class="grow"></span>
-        ${refLink(r, "Mở ↗")}
-      </div>
-      ${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}
-      ${factsForRef(r)}
+        <span class="open-link" data-open="${esc(r.file)}" data-start="${r.start || 1}" data-end="${r.end || r.start || 1}" title="Mở trong editor">Mở ↗</span>
+      </button>
       ${body}
     </div>`;
   }
@@ -461,111 +475,122 @@
     const s = atlas.stats;
     const ck = nar && nar.check;
     const stale = ck && ck.atlas_generated_at && ck.atlas_generated_at !== atlas.generated_at;
-    const ckText = !nar
-      ? ""
-      : !ck
-        ? `<span class="pill warn">diễn giải chưa được kiểm tra</span>`
-        : ck.problems && ck.problems.length
-          ? `<span class="pill bad" title="${esc(ck.problems.map((p) => `${p.where}: ${p.ref} → ${p.problem}`).join("\n"))}">${ck.problems.length} trích dẫn sai</span>`
-          : `<span class="pill ok">${ck.refs_ok + ck.refs_fixed} trích dẫn khớp code</span>`;
+    let pill = "";
+    if (nar && !ck) pill = `<span class="pill warn">chưa kiểm tra</span>`;
+    else if (ck && ck.problems && ck.problems.length)
+      pill = `<span class="pill bad" title="${esc(ck.problems.map((p) => `${p.where}: ${p.ref} → ${p.problem}`).join("\n"))}">✗ ${ck.problems.length} trích dẫn sai</span>`;
+    else if (ck) pill = `<span class="pill ok" title="Mọi trích dẫn code trong diễn giải đã được đối chiếu với code">✓ ${ck.refs_ok + ck.refs_fixed} trích dẫn khớp code</span>`;
+    if (stale) pill += `<span class="pill warn" title="Code đã được phân tích lại sau lần kiểm tra cuối">cần kiểm tra lại</span>`;
     const crumbs = [`<a href="#" data-nav="overview">${esc(nar?.title || atlas.root_name)}</a>`];
-    const c = compById(st.comp);
-    if (st.tab === "system" && c) crumbs.push(`<a href="#" data-nav="comp:${esc(c.id)}">${esc(c.name)}</a>`);
+    const ci = comps().findIndex((x) => x.id === st.comp);
+    const c = comps()[ci];
+    if (st.tab === "system" && c) crumbs.push(`<a href="#" data-nav="comp:${esc(c.id)}" style="--c:${colorOf(ci)}" class="crumb-c">${esc(c.name)}</a>`);
     const sp = c && stepById(c, st.step);
     if (st.tab === "system" && sp) crumbs.push(`<span>${esc(sp.name)}</span>`);
     return `<header>
       <div class="top">
-        <nav class="crumbs">${crumbs.join(" <span class='sep'>›</span> ")}</nav>
+        <nav class="crumbs">${crumbs.join(`<span class="sep">/</span>`)}</nav>
         <span class="grow"></span>
-        <button class="btn ghost" data-cmd="analyze" title="Chạy lại bộ phân tích tĩnh (không cần Claude)">↻ Phân tích lại</button>
-        <button class="btn ghost" data-cmd="check" title="Đối chiếu mọi trích dẫn trong diễn giải với code hiện tại">✓ Kiểm tra</button>
-        <button class="btn" data-cmd="generate" title="Claude đọc code và viết diễn giải hệ thống">✦ ${nar ? "Viết lại diễn giải" : "Nhờ Claude viết diễn giải"}</button>
+        ${pill}
+        <button class="btn ghost sm" data-cmd="analyze" title="Chạy lại bộ phân tích tĩnh (không cần Claude)">Phân tích lại</button>
+        <button class="btn ghost sm" data-cmd="check" title="Đối chiếu mọi trích dẫn trong diễn giải với code hiện tại">Kiểm tra</button>
+        <button class="btn sm" data-cmd="generate" title="Claude đọc code và viết diễn giải hệ thống">${nar ? "Viết lại diễn giải" : "Nhờ Claude viết diễn giải"}</button>
       </div>
-      <div class="meta muted small">${plural(s.python_files, "file Python")}, ${plural(s.shell_files, "file shell")}, ${s.lines.toLocaleString()} dòng, ${s.symbols} hàm/class, ${s.entrypoints} điểm vào${atlas.git && atlas.git.head ? ` · git ${esc(atlas.git.branch)}@${esc(atlas.git.head)}` : ""} · phân tích lúc ${esc(atlas.generated_at.replace("T", " ").slice(0, 16))} · Claude: ${esc(provider)} ${ckText} ${stale ? `<span class="pill warn" title="Code đã được phân tích lại sau lần kiểm tra cuối">cần kiểm tra lại</span>` : ""}</div>
-      <div class="tabs"><button class="${st.tab === "system" ? "on" : ""}" data-tab="system">Hệ thống</button><button class="${st.tab === "facts" ? "on" : ""}" data-tab="facts">Sự thật từ code</button></div>
+      <div class="sub">
+        <div class="tabs"><button class="${st.tab === "system" ? "on" : ""}" data-tab="system">Hệ thống</button><button class="${st.tab === "facts" ? "on" : ""}" data-tab="facts">Sự thật từ code</button></div>
+        <span class="grow"></span>
+        <span class="meta" title="Phân tích lúc ${esc(atlas.generated_at)}">${s.python_files} Python · ${s.shell_files} shell · ${s.lines.toLocaleString()} dòng · ${s.symbols} hàm/class${atlas.git && atlas.git.head ? ` · ${esc(atlas.git.branch)}@${esc(atlas.git.head)}` : ""} · Claude: ${esc(provider)}</span>
+      </div>
     </header>`;
   }
 
   function overview() {
     if (!nar) return noNarrative();
     const cs = comps();
-    const nodes = cs.map((c) => ({
+    const nodes = cs.map((c, i) => ({
       id: c.id,
       nav: "comp:" + c.id,
       title: c.name,
       sub: c.summary,
       badge: `${(c.steps || []).length} bước`,
       tip: c.summary,
+      color: colorOf(i),
     }));
     const edges = (nar.flows || []).map((f) => ({ from: f.from, to: f.to, label: f.label }));
     const allRefs = cs.flatMap((c) => (c.code || []).slice(0, 2)).slice(0, 12);
+    const fold = (title, n, body) => (n ? `<details class="fold"><summary>${title} <span class="count">${n}</span></summary>${body}</details>` : "");
     return `<div class="split">
-      <section class="canvas"><h3>Các bộ phận và dữ liệu chảy giữa chúng</h3><p class="muted small">Bấm vào một bộ phận để xem các bước bên trong.</p>${drawGraph(nodes, edges, { label: "system overview", maxPerRow: 3 })}</section>
+      <section class="canvas">
+        <div class="canvas-h"><h3>Hệ thống gồm ${cs.length} bộ phận</h3><span class="muted small">Rê chuột lên một bộ phận để xem dữ liệu vào/ra · bấm để mở</span></div>
+        ${drawGraph(nodes, edges, { label: "system overview", maxPerRow: 3 })}
+      </section>
       <aside class="detail">
-        <h2>${esc(nar.title || atlas.root_name)}</h2>
-        <p>${esc(nar.summary || "")}</p>
-        ${(nar.how_to_run || []).length ? `<h4>Cách chạy</h4><ul class="run">${nar.how_to_run.map((r) => `<li><code>${esc(r.command)}</code><div class="muted">${esc(r.what || "")}</div></li>`).join("")}</ul>` : ""}
-        <h4>Bộ phận</h4><ol class="comps">${cs.map((c) => `<li><a href="#" data-nav="comp:${esc(c.id)}"><strong>${esc(c.name)}</strong></a> — ${esc(c.summary || "")}</li>`).join("")}</ol>
-        ${(nar.glossary || []).length ? `<details><summary><h4 class="inline">Thuật ngữ (${nar.glossary.length})</h4></summary><dl>${nar.glossary.map((g) => `<dt>${esc(g.term)}</dt><dd>${esc(g.meaning)}</dd>`).join("")}</dl></details>` : ""}
-        ${(nar.open_questions || []).length ? `<h4>Câu hỏi còn mở</h4><ul>${nar.open_questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
+        <p class="lead">${esc(nar.summary || "")}</p>
+        ${fold("Cách chạy", (nar.how_to_run || []).length, `<ul class="run">${(nar.how_to_run || []).map((r) => `<li><code>${esc(r.command)}</code><div class="muted small">${esc(r.what || "")}</div></li>`).join("")}</ul>`)}
+        ${fold("Thuật ngữ", (nar.glossary || []).length, `<dl>${(nar.glossary || []).map((g) => `<dt>${esc(g.term)}</dt><dd>${esc(g.meaning)}</dd>`).join("")}</dl>`)}
+        ${fold("Câu hỏi còn mở", (nar.open_questions || []).length, `<ul>${(nar.open_questions || []).map((q) => `<li>${esc(q)}</li>`).join("")}</ul>`)}
         ${askBox("toàn hệ thống", { title: nar.title, summary: nar.summary, components: cs.map((c) => ({ id: c.id, name: c.name, summary: c.summary, inputs: c.inputs, outputs: c.outputs, steps: (c.steps || []).map((s) => s.name) })), flows: nar.flows }, allRefs, "")}
       </aside></div>`;
   }
 
-  function stepGraph(c, selected) {
+  function stepper(c, selected) {
+    const ci = comps().indexOf(c);
     const steps = c.steps || [];
-    const nodes = steps.map((s, i) => ({
-      id: s.id,
-      nav: `step:${c.id}:${s.id}`,
-      title: `${i + 1}. ${s.name}`,
-      sub: s.summary,
-      selected: s.id === selected,
-      bad: (s.code || []).some((r) => r.status === "bad"),
-    }));
-    const edges = [];
-    steps.forEach((s) => (s.next || []).forEach((n) => edges.push({ from: s.id, to: n })));
-    if (!edges.length) for (let i = 0; i + 1 < steps.length; i++) edges.push({ from: steps[i].id, to: steps[i + 1].id, dim: true });
-    return drawGraph(nodes, edges, { label: c.name + " steps", maxPerRow: 2, nodeW: 280, nodeH: 74, gapY: 44 });
+    if (!steps.length) return `<p class="muted pad">Bộ phận này không chia bước.</p>`;
+    const byId = new Map(steps.map((s, i) => [s.id, i]));
+    return `<ol class="stepper" style="--c:${colorOf(ci)}">${steps
+      .map((s, i) => {
+        const nx = (s.next || []).filter((n) => byId.has(n) && byId.get(n) !== i + 1);
+        const branch = nx.length ? `<div class="branch">→ ${nx.map((n) => esc(steps[byId.get(n)].name)).join(", ")}</div>` : "";
+        const bad = (s.code || []).some((r) => r.status === "bad");
+        return `<li class="${s.id === selected ? "sel" : ""}${bad ? " bad" : ""}"><a href="#" data-nav="step:${esc(c.id)}:${esc(s.id)}"><span class="num">${i + 1}</span><span class="txt"><strong>${esc(s.name)}</strong><span class="muted">${esc(trunc(s.summary || "", 110))}</span></span></a>${branch}</li>`;
+      })
+      .join("")}</ol>`;
+  }
+
+  function flowsOf(c) {
+    const inF = (nar.flows || []).filter((f) => f.to === c.id);
+    const outF = (nar.flows || []).filter((f) => f.from === c.id);
+    if (!inF.length && !outF.length) return "";
+    const row = (f, other) => `<li><a href="#" data-nav="comp:${esc(other)}">${esc(compById(other)?.name || other)}</a><span class="muted"> · ${esc(f.label || "")}</span></li>`;
+    return `<div class="io-grid"><div><h4>Nhận từ</h4>${inF.length ? `<ul class="plain">${inF.map((f) => row(f, f.from)).join("")}</ul>` : `<p class="muted small">—</p>`}</div><div><h4>Chuyển cho</h4>${outF.length ? `<ul class="plain">${outF.map((f) => row(f, f.to)).join("")}</ul>` : `<p class="muted small">—</p>`}</div></div>`;
   }
 
   function componentView(c) {
-    const inFlows = (nar.flows || []).filter((f) => f.to === c.id);
-    const outFlows = (nar.flows || []).filter((f) => f.from === c.id);
+    const ci = comps().indexOf(c);
     const refs = (c.code || []).concat((c.steps || []).flatMap((s) => (s.code || []).slice(0, 1))).slice(0, 10);
-    return `<div class="split">
-      <section class="canvas"><h3>Các bước trong “${esc(c.name)}”</h3><p class="muted small">Bấm vào một bước để xem nó làm gì và code nằm ở đâu.</p>${stepGraph(c, null)}</section>
+    return `<div class="split narrow-left">
+      <section class="canvas"><div class="canvas-h"><h3>${(c.steps || []).length} bước</h3></div>${stepper(c, null)}</section>
       <aside class="detail">
-        <h2>${esc(c.name)}</h2>
-        <p>${esc(c.summary || "")}</p>
+        <div class="title-row" style="--c:${colorOf(ci)}"><span class="dot"></span><h2>${esc(c.name)}</h2></div>
+        <p class="lead">${esc(c.summary || "")}</p>
         ${c.why ? `<p class="muted">${esc(c.why)}</p>` : ""}
-        ${inFlows.length ? `<h4>Nhận từ</h4><ul>${inFlows.map((f) => `<li><a href="#" data-nav="comp:${esc(f.from)}">${esc(compById(f.from)?.name || f.from)}</a>: ${esc(f.label || "")}</li>`).join("")}</ul>` : ""}
-        ${outFlows.length ? `<h4>Chuyển cho</h4><ul>${outFlows.map((f) => `<li><a href="#" data-nav="comp:${esc(f.to)}">${esc(compById(f.to)?.name || f.to)}</a>: ${esc(f.label || "")}</li>`).join("")}</ul>` : ""}
-        ${ioList(c.inputs, "Đầu vào")}
-        ${ioList(c.outputs, "Đầu ra")}
+        ${flowsOf(c)}
+        ${ioBlock(c.inputs, c.outputs)}
         ${(c.code || []).length ? `<h4>Code chính</h4>${c.code.map(codeRef).join("")}` : ""}
-        <h4>Các bước</h4><ol>${(c.steps || []).map((s) => `<li><a href="#" data-nav="step:${esc(c.id)}:${esc(s.id)}">${esc(s.name)}</a> — <span class="muted">${esc(s.summary || "")}</span></li>`).join("")}</ol>
+        <p class="hint">Chọn một bước ở cột trái để xem nó làm gì và nằm ở đâu trong code.</p>
         ${askBox(`bộ phận “${c.name}”`, c, refs, "")}
       </aside></div>`;
   }
 
   function stepView(c, s) {
+    const ci = comps().indexOf(c);
     const steps = c.steps || [];
     const i = steps.findIndex((x) => x.id === s.id);
     const prev = steps[i - 1];
     const next = (s.next || []).map((n) => stepById(c, n)).filter(Boolean);
-    const nextLinks = (next.length ? next : steps[i + 1] ? [steps[i + 1]] : []).map((n) => `<a href="#" data-nav="step:${esc(c.id)}:${esc(n.id)}">${esc(n.name)} →</a>`).join(" ");
-    return `<div class="split">
-      <section class="canvas"><h3>Các bước trong “${esc(c.name)}”</h3>${stepGraph(c, s.id)}</section>
+    const nexts = next.length ? next : steps[i + 1] ? [steps[i + 1]] : [];
+    return `<div class="split narrow-left">
+      <section class="canvas"><div class="canvas-h"><h3><a href="#" data-nav="comp:${esc(c.id)}">← ${esc(c.name)}</a></h3></div>${stepper(c, s.id)}</section>
       <aside class="detail">
-        <div class="stepnav">${prev ? `<a href="#" data-nav="step:${esc(c.id)}:${esc(prev.id)}">← ${esc(prev.name)}</a>` : ""}<span class="grow"></span>${nextLinks}</div>
-        <h2>${i + 1}. ${esc(s.name)}</h2>
-        <p>${esc(s.summary || "")}</p>
+        <div class="title-row" style="--c:${colorOf(ci)}"><span class="stepno">${i + 1}</span><h2>${esc(s.name)}</h2></div>
+        <p class="lead">${esc(s.summary || "")}</p>
         ${(s.does || []).length ? `<h4>Làm gì</h4><ol class="does">${s.does.map((d) => `<li>${esc(d)}</li>`).join("")}</ol>` : ""}
-        ${ioList(s.inputs, "Đầu vào")}
-        ${ioList(s.outputs, "Đầu ra")}
+        ${ioBlock(s.inputs, s.outputs)}
         <h4>Nằm ở đâu trong code</h4>
         ${(s.code || []).length ? s.code.map(codeRef).join("") : `<p class="muted">Diễn giải không trích code cho bước này.</p>`}
-        ${(s.notes || []).length ? `<h4>Lưu ý</h4><ul>${s.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        ${(s.notes || []).length ? `<div class="notes"><h4>Lưu ý</h4><ul>${s.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
+        <div class="stepnav">${prev ? `<a href="#" data-nav="step:${esc(c.id)}:${esc(prev.id)}">← ${esc(prev.name)}</a>` : "<span></span>"}<span class="grow"></span>${nexts.map((n) => `<a href="#" data-nav="step:${esc(c.id)}:${esc(n.id)}">${esc(n.name)} →</a>`).join(" ")}</div>
         ${askBox(`bước “${s.name}”`, { component: c.name, step: s }, s.code || [], "")}
       </aside></div>`;
   }
@@ -731,6 +756,26 @@
       render();
       vscode.postMessage({ type: "ask", id, scope: pl.scope, question: q, context: pl.context, refs: (pl.refs || []).filter((r) => r.status !== "bad"), facts: pl.facts });
     }
+  });
+
+  const hl = (on, sel) => app.querySelectorAll(sel).forEach((el) => el.classList.toggle("hl", on));
+  app.addEventListener("mouseover", (ev) => {
+    const g = ev.target.closest && ev.target.closest("svg.graph g.node");
+    const e = ev.target.closest && ev.target.closest("svg.graph .edge-hit");
+    if (!g && !e) return;
+    const svg = (g || e).closest("svg");
+    svg.classList.add("focus");
+    if (g) {
+      const id = CSS.escape(g.dataset.id);
+      hl(true, `[data-from="${id}"],[data-to="${id}"]`);
+      g.classList.add("hl");
+    } else hl(true, `[data-from="${CSS.escape(e.dataset.from)}"][data-to="${CSS.escape(e.dataset.to)}"]`);
+  });
+  app.addEventListener("mouseout", (ev) => {
+    const t = ev.target.closest && ev.target.closest("svg.graph g.node, svg.graph .edge-hit");
+    if (!t) return;
+    t.closest("svg").classList.remove("focus");
+    app.querySelectorAll("svg.graph .hl").forEach((el) => el.classList.remove("hl"));
   });
 
   app.addEventListener("keydown", (ev) => {
