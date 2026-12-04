@@ -1,0 +1,484 @@
+{
+ "narrative_version": 1,
+ "title": "Earthquake-Risk-Assessment (WP5: 5.1.1 và 5.1.2)",
+ "language": "vi",
+ "summary": "Repo hiện thực phần ML/DL của gói công việc 5 trên dữ liệu mở quốc tế, trong khi chờ dữ liệu của 20 trạm Tây Bắc. 5.1.1 dựng lại mạng 20 trạm trên dữ liệu thật của Ý và California: dò pha P/S bằng deep learning, ghép pha thành sự kiện, định vị, tính độ lớn (ML cổ điển và mô hình MagNet), rồi chấm điểm so với danh mục của cơ quan địa chấn. Từ kết quả độ lớn, nhánh bài báo đo độ tin cậy của khoảng bất định khi mạng có ít trạm hoặc khi chuyển sang vùng mới. 5.1.2 tải số liệu rung động ShakeMap ở California, so GMPE với các mô hình ML bằng kiểm tra chéo theo sự kiện, rồi vẽ bản đồ PGA kịch bản cho Điện Biên, Sơn La, Lai Châu. Mọi thứ chạy trên DGX Spark qua các script trong scripts/dgx.",
+ "how_to_run": [
+  {"command": "bash scripts/dgx/setup_env.sh && source .venv-dgx/bin/activate", "what": "Tạo môi trường .venv-dgx với PyTorch CUDA cho aarch64 (một lần)."},
+  {"command": "bash scripts/dgx/run_511.sh selftest|picker|fetch|magnitude|finetune|e2e|all", "what": "Các bước của 5.1.1; kết quả trong 511/outputs/, dữ liệu tải về trong data/e2e/."},
+  {"command": "bash scripts/dgx/run_512.sh", "what": "Toàn bộ 5.1.2: Vs30 → flatfile ShakeMap → huấn luyện → bản đồ; kết quả trong 512/outputs/<TAG>/."},
+  {"command": "python 511/calibration_study.py --cal … --test … --out …", "what": "Nghiên cứu hiệu chuẩn khoảng bất định độ lớn (nhánh bài báo); các hàng đợi đầy đủ nằm trong scripts/dgx/run_final.sh."},
+  {"command": "python scripts/dgx/collect_results.py", "what": "Gom mọi kết quả thành một file zip kèm SUMMARY.md."}
+ ],
+ "components": [
+  {
+   "id": "orchestration",
+   "name": "Điều phối trên DGX",
+   "summary": "Các script shell dựng môi trường, chạy từng bước của 5.1.1 và 5.1.2 với cấu hình qua biến môi trường, và gom kết quả.",
+   "why": "Là cửa vào của mọi lượt chạy thật; đọc các script này là cách nhanh nhất để biết bước nào gọi chương trình nào với tham số nào.",
+   "inputs": [
+    {"name": "Biến môi trường", "kind": "config", "detail": "DEVICE, PICKER_DATASETS, MAG_DATASET, REGIONS, MODELS, TAG, MAP_MODEL… có giá trị mặc định ở đầu mỗi script", "refs": [{"file": "scripts/dgx/run_511.sh", "start": 1, "end": 43}]}
+   ],
+   "outputs": [
+    {"name": "Log", "kind": "file", "detail": "logs/<bước>.log", "refs": []},
+    {"name": "Zip kết quả", "kind": "file", "detail": "results_final_<MMDD_HHMM>.zip với SUMMARY.md", "refs": [{"file": "scripts/dgx/collect_results.py", "symbol": "main"}]}
+   ],
+   "code": [
+    {"file": "scripts/dgx/run_511.sh", "start": 1, "end": 20, "note": "Danh sách bước và biến cấu hình của 5.1.1"},
+    {"file": "scripts/dgx/run_512.sh", "start": 1, "end": 37, "note": "Toàn bộ 5.1.2 trong một script"}
+   ],
+   "steps": [
+    {
+     "id": "setup",
+     "name": "Dựng môi trường",
+     "summary": "Tạo .venv-dgx, cài PyTorch bản CUDA cho aarch64 rồi ghim lại trước khi cài phần còn lại.",
+     "does": ["Thử lần lượt các chỉ mục wheel cu130, cu129, cu128", "Ghim phiên bản torch để pip không thay bằng bản CPU", "Cài requirements của 511 và 512"],
+     "inputs": [], "outputs": [{"name": ".venv-dgx", "kind": "folder", "detail": "môi trường Python dùng cho mọi bước"}],
+     "code": [{"file": "scripts/dgx/setup_env.sh", "start": 1, "end": 62}, {"file": "scripts/dgx/check_env.py", "symbol": "main", "note": "kiểm tra gói, GPU, đĩa và kết nối tới INGV/SCEDC/USGS/SeisBench"}],
+     "next": ["run-511"]
+    },
+    {
+     "id": "run-511",
+     "name": "Chạy các bước 5.1.1",
+     "summary": "Mỗi hàm do_* gọi một chương trình Python của 511 với tham số lấy từ biến môi trường.",
+     "does": ["do_selftest: unit test và tự kiểm tra không cần mạng", "do_picker: STA/LTA, PhaseNet và EQTransformer với ba bộ trọng số trên ETHZ", "do_fetch: tải Central Italy và Ridgecrest (20 trạm, 2 ngày)", "do_magnitude: huấn luyện MagNet", "do_finetune: tinh chỉnh PhaseNet trên kênh HN", "do_e2e: chạy cả chuỗi trên mọi thư mục đã tải, với nhiều bộ dò pha"],
+     "inputs": [], "outputs": [{"name": "511/outputs/", "kind": "folder", "detail": "picker_eval/, magnitude/, e2e/<run>/<picker>/"}],
+     "code": [
+      {"file": "scripts/dgx/run_511.sh", "symbol": "do_picker"},
+      {"file": "scripts/dgx/run_511.sh", "symbol": "do_fetch"},
+      {"file": "scripts/dgx/run_511.sh", "symbol": "do_magnitude"},
+      {"file": "scripts/dgx/run_511.sh", "symbol": "do_e2e"}
+     ],
+     "next": ["guard"],
+     "notes": ["FINETUNE_DATASET mặc định là AQ2009GM, bộ này không có trace HN; script tự ghi chú cần đổi sang InstanceCounts."]
+    },
+    {
+     "id": "guard",
+     "name": "Chạy lịch sự trên máy chung",
+     "summary": "guard.sh bọc mỗi job: chờ đủ RAM, giảm ưu tiên CPU/IO, khoá GPU và tự dừng job nếu RAM xuống thấp.",
+     "does": ["Chờ đến khi MemAvailable ≥ MIN_FREE_GB (mặc định 30 GB)", "Chạy với nice/ionice và tối đa THREADS luồng", "Dùng flock trên logs/gpu.lock cho train_magnitude.py và finetune_picker.py", "Dừng nhóm tiến trình của job nếu RAM trống < KILL_FREE_GB (12 GB)"],
+     "inputs": [], "outputs": [{"name": "logs/<name>.log, .pid, .status", "kind": "file", "detail": ""}],
+     "code": [{"file": "scripts/dgx/guard.sh", "start": 1, "end": 40}],
+     "next": ["collect"]
+    },
+    {
+     "id": "collect",
+     "name": "Gom kết quả",
+     "summary": "collect_results.py đọc các bảng kết quả của 5.1.1 và 5.1.2 rồi đóng gói thành một file zip có SUMMARY.md.",
+     "does": ["section_512: bảng metrics.csv", "section_picker: bảng ALL_SUMMARIES.csv", "section_e2e: metrics.json của từng lượt end-to-end", "section_magnitude: metrics.json của mô hình độ lớn", "Ghi zip kèm SUMMARY.md"],
+     "inputs": [{"name": "511/outputs, 512/outputs, logs", "kind": "folder", "detail": ""}],
+     "outputs": [{"name": "results_final_<MMDD_HHMM>.zip", "kind": "file", "detail": "ở gốc repo"}],
+     "code": [{"file": "scripts/dgx/collect_results.py", "symbol": "main"}, {"file": "scripts/dgx/collect_results.py", "symbol": "section_e2e"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "picker-benchmark",
+   "name": "5.1.1 Part A: đánh giá bộ dò pha",
+   "summary": "Chấm các bộ dò pha P/S (STA/LTA, PhaseNet, EQTransformer) trên dữ liệu có nhãn của SeisBench, và tinh chỉnh PhaseNet cho máy gia tốc (kênh HN).",
+   "why": "Cho biết bộ dò pha nào nên dùng trong chuỗi end-to-end và mất bao nhiêu độ chính xác khi đổi miền dữ liệu hoặc loại thiết bị.",
+   "inputs": [{"name": "Bộ dữ liệu SeisBench", "kind": "dataset", "detail": "ETHZ, STEAD, INSTANCE…, tải vào ~/.seisbench khi dùng lần đầu", "refs": [{"file": "511/dl/data.py", "symbol": "load_dataset"}]}],
+   "outputs": [{"name": "Bảng chấm điểm", "kind": "file", "detail": "511/outputs/picker_eval/*_summary.csv, ALL_SUMMARIES.csv, *_residuals.png", "refs": [{"file": "511/evaluate_picker.py", "symbol": "main"}]}],
+   "code": [{"file": "511/evaluate_picker.py", "symbol": "main"}, {"file": "511/finetune_picker.py", "symbol": "main"}],
+   "steps": [
+    {
+     "id": "load-split",
+     "name": "Nạp dữ liệu và chia tập",
+     "summary": "Nạp bộ dữ liệu SeisBench, lọc theo kênh và loại trace, chia train/dev/test.",
+     "does": ["load_dataset nhận tên lớp SeisBench hoặc một thư mục định dạng SeisBench", "channel_mask giữ các kênh như HN, HH, EH", "split_dataset chia theo tập có sẵn hoặc theo sự kiện (không trận nào nằm ở hai tập)"],
+     "inputs": [{"name": "Tên bộ dữ liệu, --channels, --split-mode", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "Tập dữ liệu đã lọc", "kind": "in-memory", "detail": "đối tượng SeisBench"}],
+     "code": [{"file": "511/dl/data.py", "symbol": "load_dataset"}, {"file": "511/dl/data.py", "symbol": "split_dataset"}, {"file": "511/dl/data.py", "symbol": "event_split_labels"}],
+     "next": ["build-picker"]
+    },
+    {
+     "id": "build-picker",
+     "name": "Tạo bộ dò pha",
+     "summary": "Một giao diện chung cho PhaseNet, EQTransformer, GPD (SeisBench) và STA/LTA.",
+     "does": ["load_picker chọn lớp mô hình và nạp trọng số đã huấn luyện (stead, instance, ethz…) hoặc file đã lưu", "STALTAPicker: P từ STA/LTA đệ quy trên thành phần đứng đã lọc dải; S từ bao hình ngang, sau P ít nhất 0,5 s"],
+     "inputs": [{"name": "--model, --weights", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "Đối tượng picker", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "511/dl/pickers.py", "symbol": "load_picker"}, {"file": "511/dl/stalta.py", "symbol": "STALTAPicker.pick_arrays"}],
+     "next": ["score"]
+    },
+    {
+     "id": "score",
+     "name": "Dò pha và chấm điểm",
+     "summary": "Chạy bộ dò trên từng trace, ghép pick với nhãn trong cửa sổ ±tol giây, tính precision, recall, F1 và sai số thời gian.",
+     "does": ["sample_to_stream đổi mỗi mẫu thành stream ObsPy", "match_phase: một nhãn được tính là tìm thấy nếu có pick cùng pha trong ±0,5 s (--tol)", "summarize tính precision, recall, F1, trung bình và độ lệch chuẩn sai số", "plot_residuals vẽ histogram sai số"],
+     "inputs": [],
+     "outputs": [{"name": "<stem>_summary.csv/.json, per-trace CSV, residual PNG", "kind": "file", "detail": "trong 511/outputs/picker_eval/"}],
+     "code": [{"file": "511/evaluate_picker.py", "symbol": "evaluate"}, {"file": "511/evaluate_picker.py", "symbol": "match_phase"}, {"file": "511/evaluate_picker.py", "symbol": "summarize"}],
+     "next": ["finetune"]
+    },
+    {
+     "id": "finetune",
+     "name": "Tinh chỉnh PhaseNet cho kênh HN",
+     "summary": "Huấn luyện tiếp PhaseNet từ trọng số INSTANCE trên trace máy gia tốc, chia theo sự kiện, lưu mô hình tốt nhất trên tập dev.",
+     "does": ["make_generator tạo cửa sổ và nhãn xác suất pha", "run_epoch huấn luyện hoặc đánh giá một vòng", "Lưu best.json/best.pt ở định dạng SeisBench để evaluate_picker.py và e2e_run.py nạp được"],
+     "inputs": [{"name": "--dataset, --channels HN, --weights instance", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "511/outputs/finetune/<dataset>_<channels>/best.{json,pt}", "kind": "model", "detail": ""}],
+     "code": [{"file": "511/finetune_picker.py", "symbol": "main"}, {"file": "511/finetune_picker.py", "symbol": "run_epoch"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "e2e-pipeline",
+   "name": "5.1.1 Part B: chuỗi end-to-end 20 trạm",
+   "summary": "Tải 2 ngày dữ liệu liên tục của 20 trạm, rồi tự động dò pha, ghép thành sự kiện, định vị, tính độ lớn và so với danh mục của cơ quan địa chấn.",
+   "why": "Mô phỏng đúng điều kiện mạng Tây Bắc trên dữ liệu có đáp án; cấu trúc thư mục tải về cũng là cấu trúc sẽ dùng cho dữ liệu Việt Nam.",
+   "inputs": [
+    {"name": "Cấu hình vùng", "kind": "config", "detail": "511/config/regions.json: central_italy, ridgecrest, marche_2022, nw_vietnam (mô hình vận tốc, hệ số ML, khung toạ độ)"},
+    {"name": "Dịch vụ FDSN", "kind": "network", "detail": "INGV, SCEDC, IRIS, USGS", "refs": [{"file": "511/e2e/fetch.py", "symbol": "get_client"}]}
+   ],
+   "outputs": [
+    {"name": "Danh mục tự động", "kind": "file", "detail": "511/outputs/e2e/<run>/<picker>/catalog.csv, event_picks.csv, picks.csv"},
+    {"name": "Độ lớn theo trạm", "kind": "file", "detail": "station_magnitudes.csv, đầu vào của nhánh bài báo"},
+    {"name": "Điểm số", "kind": "file", "detail": "metrics.json, recall_by_magnitude.csv, matches.csv, map.png, errors.png"}
+   ],
+   "code": [{"file": "511/e2e_run.py", "symbol": "main"}, {"file": "511/e2e/pipeline.py", "symbol": "run_pipeline"}],
+   "steps": [
+    {
+     "id": "fetch",
+     "name": "Tải dữ liệu mạng 20 trạm",
+     "summary": "Tải danh mục sự kiện, thời điểm P/S do chuyên viên đánh dấu, danh sách và đáp ứng trạm, chọn 20 trạm, rồi tải dạng sóng theo từng giờ.",
+     "does": ["fetch_catalog: danh mục tham chiếu và các arrival của chuyên viên", "candidate_stations + select_stations: chọn 20 trạm theo kênh ưu tiên trong khung vùng", "fetch_waveforms: tải theo giờ, có thể tiếp tục khi chạy lại, thử nhiều nhà cung cấp", "Ghi run.json, stations.csv, inventory.xml, events.csv, arrivals.csv, waveforms/"],
+     "inputs": [{"name": "--region, --start, --end, --stations, --bands", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "data/e2e/<region>[_tag]/", "kind": "folder", "detail": "bố cục mô tả ở đầu e2e/fetch.py"}],
+     "code": [{"file": "511/e2e/fetch.py", "symbol": "run_fetch"}, {"file": "511/e2e/fetch.py", "symbol": "select_stations"}, {"file": "511/e2e/fetch.py", "symbol": "fetch_waveforms"}, {"file": "511/e2e_fetch.py", "symbol": "main"}],
+     "next": ["pick"]
+    },
+    {
+     "id": "pick",
+     "name": "Dò pha trên dữ liệu liên tục",
+     "summary": "Chạy bộ dò pha theo từng giờ trên mọi trạm và lưu checkpoint để chạy lại không mất công.",
+     "does": ["WaveformStore đọc dạng sóng theo giờ và ghép đoạn qua ranh giới giờ", "compute_picks gọi picker cho từng giờ, ngưỡng xác suất P/S mặc định 0,3", "Ghi picks.csv"],
+     "inputs": [{"name": "waveforms/YYYYMMDDTHH/*", "kind": "file", "detail": ""}],
+     "outputs": [{"name": "picks.csv", "kind": "file", "detail": "station, phase, time, prob"}],
+     "code": [{"file": "511/e2e/pipeline.py", "symbol": "compute_picks"}, {"file": "511/e2e/pipeline.py", "symbol": "WaveformStore"}, {"file": "511/dl/pickers.py", "symbol": "pick_stream"}],
+     "next": ["associate"]
+    },
+    {
+     "id": "associate",
+     "name": "Ghép pha thành sự kiện",
+     "summary": "Viết lại gọn thuật toán REAL: với mỗi ô lưới nguồn, tính ngược thời điểm phát sinh từ mỗi pick P; cụm pick có thời điểm trùng nhau thành một sự kiện.",
+     "does": ["Associator._candidates tính thời điểm phát sinh suy ra cho mọi (ô lưới, pick P)", "Chọn ô/thời điểm có nhiều pick nhất quán nhất, cần ≥ min_p pick P từ các trạm khác nhau", "Gỡ các pick đã dùng rồi lặp lại", "associate_windowed chạy trên cửa sổ trượt cho dữ liệu dài"],
+     "inputs": [{"name": "picks", "kind": "in-memory", "detail": "bảng pick P/S"}, {"name": "Bảng thời gian truyền", "kind": "in-memory", "detail": "TravelTimeTable từ mô hình vận tốc 1-D"}],
+     "outputs": [{"name": "Danh sách sự kiện với chỉ số pick", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "511/loc/associate.py", "symbol": "Associator.associate"}, {"file": "511/loc/associate.py", "symbol": "associate_windowed"}, {"file": "511/loc/velocity.py", "symbol": "TravelTimeTable"}],
+     "next": ["locate"]
+    },
+    {
+     "id": "locate",
+     "name": "Định vị chấn tiêu",
+     "summary": "Khử thời điểm phát sinh bằng giải tích, quét lưới (x, y, z) rồi tinh chỉnh Nelder-Mead; tuỳ chọn bootstrap để ước lượng sai số.",
+     "does": ["VelocityModel tính thời gian truyền sóng trực tiếp và sóng khúc xạ, lấy giá trị nhỏ hơn", "Locator.grid_search quét độ sâu 0–40 km", "Locator.locate tinh chỉnh và tính RMS, khoảng trống phương vị, sai số"],
+     "inputs": [{"name": "Pick của một sự kiện", "kind": "in-memory", "detail": ""}],
+     "outputs": [{"name": "Location", "kind": "in-memory", "detail": "lat, lon, depth_km, origin_time, rms, gap_deg, sai số"}],
+     "code": [{"file": "511/loc/locate.py", "symbol": "Locator.locate"}, {"file": "511/loc/locate.py", "symbol": "Locator.grid_search"}, {"file": "511/loc/velocity.py", "symbol": "VelocityModel.travel_time"}],
+     "next": ["magnitude"],
+     "notes": ["Mô hình vận tốc của nw_vietnam là giá trị tạm; trên dữ liệu tổng hợp, sai mô hình làm lệch độ sâu 10–20 km (theo 511/README.md)."]
+    },
+    {
+     "id": "magnitude",
+     "name": "Tính độ lớn",
+     "summary": "ML theo công thức IASPEI trên máy Wood-Anderson mô phỏng (trung vị các trạm), và độ lớn DL từ MagNet (trung bình có trọng số nghịch đảo phương sai).",
+     "does": ["wa_peaks_nm: mô phỏng Wood-Anderson, lấy biên độ ngang lớn nhất trong cửa sổ S, kèm SNR từ cửa sổ nhiễu trước P", "ml_from_amplitude: ML = log10(A) + a·log10(R) + b·R + c", "event_dl_magnitude: gọi MagnitudePredictor cho từng trạm rồi gộp"],
+     "inputs": [{"name": "Dạng sóng, inventory, vị trí sự kiện", "kind": "in-memory", "detail": ""}, {"name": "Checkpoint MagNet", "kind": "model", "detail": "--magnitude-model, ví dụ 511/outputs/magnitude/AQ2009GM/model.pt"}],
+     "outputs": [{"name": "catalog.csv (ml, m_dl), station_magnitudes.csv", "kind": "file", "detail": ""}],
+     "code": [{"file": "511/e2e/magnitude.py", "symbol": "event_local_magnitude"}, {"file": "511/e2e/magnitude.py", "symbol": "wa_peaks_nm"}, {"file": "511/e2e/magnitude.py", "symbol": "event_dl_magnitude"}, {"file": "511/e2e/pipeline.py", "symbol": "run_pipeline", "start": 152, "end": 182, "note": "vòng lặp định vị và tính độ lớn cho từng sự kiện"}],
+     "next": ["evaluate"]
+    },
+    {
+     "id": "evaluate",
+     "name": "Chấm điểm so với danh mục",
+     "summary": "Ghép một-một sự kiện tự động với sự kiện tham chiếu, tính recall theo độ lớn, precision, sai số vị trí, sai số độ lớn và độ đúng của pick.",
+     "does": ["match_events: cặp ứng viên nếu lệch thời gian ≤ 3 s và tâm chấn ≤ 25 km, gán một-một bằng linear assignment", "event_metrics, recall_by_magnitude, pick_metrics", "e2e_rescore.py chấm lại các lượt đã chạy: precision trong vùng danh mục, sai số độ lớn theo khoảng"],
+     "inputs": [{"name": "events.csv, arrivals.csv", "kind": "file", "detail": "danh mục và arrival tham chiếu"}],
+     "outputs": [{"name": "metrics.json, matches.csv, recall_by_magnitude.csv, map.png, errors.png", "kind": "file", "detail": ""}],
+     "code": [{"file": "511/e2e/evaluate.py", "symbol": "match_events"}, {"file": "511/e2e/evaluate.py", "symbol": "one_to_one"}, {"file": "511/e2e/evaluate.py", "symbol": "region_metrics"}, {"file": "511/e2e_rescore.py", "symbol": "rescore"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "dl-magnitude",
+   "name": "5.1.1 Part C: mô hình độ lớn MagNet",
+   "summary": "Huấn luyện mạng CNN + BiLSTM đoán độ lớn từ cửa sổ 3 thành phần sau sóng P tại từng trạm, kèm phương sai, rồi gộp các trạm thành độ lớn sự kiện.",
+   "why": "Cung cấp độ lớn DL cho chuỗi end-to-end và là đối tượng chính của nhánh bài báo về độ bất định.",
+   "inputs": [{"name": "AQ2009GM hoặc InstanceGM", "kind": "dataset", "detail": "dữ liệu đơn vị vật lý của SeisBench"}],
+   "outputs": [{"name": "511/outputs/magnitude/<tên>/", "kind": "folder", "detail": "model.pt, metrics.json, test_predictions.csv, dev_predictions.csv, split_manifest.csv, test_diagnostics.png"}],
+   "code": [{"file": "511/train_magnitude.py", "symbol": "main"}, {"file": "511/dl/magnet.py", "symbol": "build_model"}],
+   "steps": [
+    {
+     "id": "prepare",
+     "name": "Chuẩn bị dữ liệu và đặc trưng",
+     "summary": "Lọc dữ liệu, chia theo sự kiện, cắt cửa sổ quanh P và lưu biên độ đỉnh cùng khoảng cách trước khi chuẩn hoá dạng sóng.",
+     "does": ["Bộ lọc kênh, loại độ lớn, độ lớn tối thiểu, khoảng cách ≤ 300 km, SNR", "AmplitudeAndDistance lưu log10 biên độ đỉnh từng thành phần và log10 khoảng cách chấn tiêu", "ScalarScaler chuẩn hoá các đặc trưng vô hướng", "split_manifest ghi và kiểm tra không sự kiện nào nằm ở hai tập"],
+     "inputs": [{"name": "--dataset, --channels, --mag-types, --min-snr-db", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "split_manifest.csv", "kind": "file", "detail": ""}],
+     "code": [{"file": "511/dl/magnet.py", "symbol": "AmplitudeAndDistance"}, {"file": "511/dl/magnet.py", "symbol": "make_generator"}, {"file": "511/train_magnitude.py", "symbol": "split_manifest"}, {"file": "511/dl/data.py", "symbol": "snr_mask"}],
+     "next": ["model"]
+    },
+    {
+     "id": "model",
+     "name": "Kiến trúc và hàm mất mát",
+     "summary": "CNN + BiLSTM nối với các đặc trưng vô hướng, xuất trung bình và phương sai; Gaussian NLL theo trace hoặc NLL có sai số chung τ theo sự kiện.",
+     "does": ["build_model dựng MagNet", "gaussian_nll: mất mát theo từng trace", "event_nll + EventBatchSampler: batch gồm nguyên sự kiện, học thêm τ (tuỳ chọn --loss event)"],
+     "inputs": [], "outputs": [],
+     "code": [{"file": "511/dl/magnet.py", "symbol": "build_model"}, {"file": "511/dl/magnet.py", "symbol": "gaussian_nll"}, {"file": "511/dl/magnet.py", "symbol": "event_nll"}, {"file": "511/dl/magnet.py", "symbol": "EventBatchSampler"}],
+     "next": ["train"],
+     "notes": ["Bản --loss event đạt độ phủ 95% nhưng R² gần 0 (results/tables/T9_training.md), nên nhóm quay về ước lượng τ sau huấn luyện."]
+    },
+    {
+     "id": "train",
+     "name": "Huấn luyện và chọn mô hình",
+     "summary": "Vòng lặp huấn luyện với early stopping trên tập dev, lưu checkpoint tốt nhất.",
+     "does": ["iterate chạy một vòng (train hoặc eval)", "Early stopping theo RMSE dev hoặc NLL sự kiện, patience 5", "save ghi model.pt"],
+     "inputs": [{"name": "--epochs, --lr, --batch-size, --loss", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "model.pt", "kind": "model", "detail": "checkpoint dùng bởi e2e_run.py --magnitude-model"}],
+     "code": [{"file": "511/train_magnitude.py", "symbol": "iterate"}, {"file": "511/train_magnitude.py", "symbol": "main"}],
+     "next": ["evaluate-mag"]
+    },
+    {
+     "id": "evaluate-mag",
+     "name": "Đánh giá và so với baseline Richter",
+     "summary": "Dự đoán trên tập test, gộp theo sự kiện, so với công thức M = a·log10(A) + b·log10(R) + c fit trên cùng dữ liệu.",
+     "does": ["prediction_table nối dự đoán với metadata sự kiện/trạm", "combine_station_estimates: trung bình có trọng số nghịch đảo phương sai", "richter_features + hồi quy tuyến tính làm baseline", "regression_metrics: RMSE, MAE, bias, R²", "plots vẽ biểu đồ chẩn đoán"],
+     "inputs": [],
+     "outputs": [{"name": "metrics.json, test_predictions.csv, dev_predictions.csv, test_diagnostics.png", "kind": "file", "detail": ""}],
+     "code": [{"file": "511/train_magnitude.py", "symbol": "prediction_table"}, {"file": "511/dl/magnet.py", "symbol": "combine_station_estimates"}, {"file": "511/train_magnitude.py", "symbol": "richter_features"}, {"file": "511/train_magnitude.py", "symbol": "regression_metrics"}],
+     "next": ["predictor"]
+    },
+    {
+     "id": "predictor",
+     "name": "Dùng mô hình trên dữ liệu thô",
+     "summary": "MagnitudePredictor nạp checkpoint và đoán độ lớn từ trace ObsPy, dùng trong chuỗi end-to-end.",
+     "does": ["response_output chọn đơn vị đầu ra khớp với dữ liệu huấn luyện", "station_window cắt cửa sổ bắt đầu 1 s trước P", "predict trả về trung bình và độ lệch chuẩn"],
+     "inputs": [{"name": "model.pt, trace ObsPy, inventory", "kind": "model", "detail": ""}],
+     "outputs": [{"name": "Độ lớn theo trạm kèm sd", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "511/dl/magnet.py", "symbol": "MagnitudePredictor"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "calibration-paper",
+   "name": "Bài báo: hiệu chuẩn độ bất định độ lớn",
+   "summary": "Đo xem khoảng bất định của độ lớn sự kiện có đáng tin khi mạng ít trạm hoặc khi chuyển vùng, và so các cách hiệu chuẩn (naive, conformal, Mondrian, mô hình sai số chung).",
+   "why": "Kết quả nghiên cứu chính của 5.1.1; báo cáo cuối nằm ở results/REPORT.md.",
+   "inputs": [
+    {"name": "Dự đoán của mô hình", "kind": "file", "detail": "511/outputs/magnitude/<m>/test_predictions.csv, dev_predictions.csv", "refs": [{"file": "511/calib/io.py", "symbol": "from_train_predictions"}]},
+    {"name": "Độ lớn theo trạm từ chuỗi e2e", "kind": "file", "detail": "station_magnitudes.csv", "refs": [{"file": "511/calib/io.py", "symbol": "from_e2e"}]}
+   ],
+   "outputs": [{"name": "Bảng và hình của báo cáo", "kind": "file", "detail": "results/tables/*.md, results/figures/*.png, results/REPORT.md"}],
+   "code": [{"file": "511/calibration_study.py", "symbol": "main"}, {"file": "511/calib/study.py", "symbol": "run_study"}],
+   "steps": [
+    {
+     "id": "station-table",
+     "name": "Đo độ lớn trạm trong điều kiện có kiểm soát",
+     "summary": "e2e_magnitudes.py tính lại độ lớn từng trạm trên sự kiện tham chiếu, với vị trí và sóng P lấy từ danh mục hoặc từ chuỗi tự động (dùng cho ablation).",
+     "does": ["MagnitudeRun.event_rows tính ML và DL cho mọi trạm của một sự kiện", "--loc-source ref|auto, --p-source analyst|theory|auto", "Chạy song song theo giờ (process_hour)"],
+     "inputs": [{"name": "data/e2e/<region>, --magnitude-model", "kind": "file", "detail": ""}],
+     "outputs": [{"name": "station_magnitudes.csv, event summary", "kind": "file", "detail": "511/outputs/station_final/<m>/<region>/"}],
+     "code": [{"file": "511/e2e_magnitudes.py", "symbol": "MagnitudeRun.event_rows"}, {"file": "511/e2e_magnitudes.py", "symbol": "main"}, {"file": "511/ablation_summary.py", "symbol": "main", "note": "so các cấu hình ablation (Phase A)"}],
+     "next": ["dropout"]
+    },
+    {
+     "id": "dropout",
+     "name": "Mô phỏng mạng thưa",
+     "summary": "Giữ k = 2, 3, 5, 10 hoặc toàn bộ trạm, chọn ngẫu nhiên hoặc chỉ một phía tâm chấn.",
+     "does": ["events_from_table gom bảng trạm thành sự kiện", "subsets sinh các tập con trạm theo k và kiểu chọn", "one_sided: chỉ trạm trong ±90° của một hướng ngẫu nhiên"],
+     "inputs": [{"name": "Bảng trạm", "kind": "in-memory", "detail": "event_id, station, m_true, m_pred, sd, azimuth, time"}],
+     "outputs": [{"name": "Các tập con trạm", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "511/calib/dropout.py", "symbol": "subsets"}, {"file": "511/calib/dropout.py", "symbol": "choose"}],
+     "next": ["aggregate"]
+    },
+    {
+     "id": "aggregate",
+     "name": "Gộp trạm thành độ lớn sự kiện",
+     "summary": "Hai cách gộp: naive (coi trạm độc lập) và mô hình sai số chung r = b + η + ε với η ~ N(0, τ²) chung cho mọi trạm của sự kiện.",
+     "does": ["naive_event: trung bình nghịch đảo phương sai, khoảng ±1,96·sqrt(1/Σw)", "fit_shared_error: ước lượng b, τ, s bằng cực đại likelihood", "SharedErrorModel.event: khoảng có thêm τ, nên không co lại vô hạn khi thêm trạm", "intraclass_correlation: tỷ lệ phương sai chung", "fit_station_terms: hiệu chỉnh riêng từng trạm cho ML cổ điển"],
+     "inputs": [], "outputs": [{"name": "Độ lớn sự kiện + khoảng", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "511/calib/aggregate.py", "symbol": "fit_shared_error"}, {"file": "511/calib/aggregate.py", "symbol": "SharedErrorModel"}, {"file": "511/calib/aggregate.py", "symbol": "naive_event"}, {"file": "511/calib/aggregate.py", "symbol": "intraclass_correlation"}],
+     "next": ["conformal"]
+    },
+    {
+     "id": "conformal",
+     "name": "Hiệu chuẩn conformal",
+     "summary": "Phân vị conformal của sai số chuẩn hoá: một phân vị chung (split), một phân vị cho mỗi k (Mondrian), hoặc thích nghi.",
+     "does": ["conformal_quantile: phân vị với bảo đảm mẫu hữu hạn", "MondrianQuantiles: phân vị theo nhóm số trạm k, quay về phân vị chung khi nhóm nhỏ", "adaptive_conformal: điều chỉnh theo thời gian"],
+     "inputs": [], "outputs": [],
+     "code": [{"file": "511/calib/conformal.py", "symbol": "conformal_quantile"}, {"file": "511/calib/conformal.py", "symbol": "MondrianQuantiles"}, {"file": "511/calib/conformal.py", "symbol": "adaptive_conformal"}],
+     "next": ["study"]
+    },
+    {
+     "id": "study",
+     "name": "So các phương pháp và đường cong dữ liệu địa phương",
+     "summary": "run_study tính độ phủ, độ rộng và điểm khoảng (Winkler) cho mọi phương pháp × k; local_data_curve.py lặp với N = 0, 10, 20, 30… sự kiện địa phương đầu tiên.",
+     "does": ["Các phương pháp: naive, naive_conf(_bc), const_conf, const_mondrian_bc, shared_gauss, shared_conf", "summarize + bootstrap_summary: độ phủ, độ rộng, interval score, khoảng tin cậy bootstrap theo sự kiện", "split_by_time / first_n_events: hiệu chuẩn trên phần đầu chuỗi, kiểm thử trên phần sau", "_run_trial chạy song song từng (N, lần lặp)"],
+     "inputs": [{"name": "--cal, --test, --temporal-split, --adaptive", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "511/outputs/calibration_final/<m>/…", "kind": "folder", "detail": "bảng tóm tắt và hình"}],
+     "code": [{"file": "511/calib/study.py", "symbol": "run_study"}, {"file": "511/calib/metrics.py", "symbol": "summarize"}, {"file": "511/calib/metrics.py", "symbol": "interval_score"}, {"file": "511/local_data_curve.py", "symbol": "main"}],
+     "next": ["report"]
+    },
+    {
+     "id": "report",
+     "name": "Bảng, hình và báo cáo",
+     "summary": "make_tables.py đọc mọi đầu ra, ghi 17 bảng Markdown và 6 hình dùng trong results/REPORT.md.",
+     "does": ["make_tables: T1–T9 (dữ liệu, độ phủ cùng miền, chuyển vùng, đường cong N, lợi ích, BSSA14, huấn luyện…)", "make_figures: hình đường cong và độ phủ"],
+     "inputs": [{"name": "511/outputs/calibration_final, station_final, magnitude", "kind": "folder", "detail": ""}],
+     "outputs": [{"name": "results/tables/*.md, results/figures/*.png", "kind": "file", "detail": ""}],
+     "code": [{"file": "results/make_tables.py", "symbol": "make_tables"}, {"file": "results/make_tables.py", "symbol": "make_figures"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "phase-f",
+   "name": "Phase F: từ độ lớn sang xác suất vượt PGA",
+   "summary": "Đưa khoảng độ lớn đã hiệu chuẩn qua GMPE BSSA14 (OpenQuake) để tính xác suất PGA vượt ngưỡng, so Brier score và tỷ lệ bỏ sót nguy cơ giữa các phương pháp.",
+   "why": "Kiểm tra hệ quả thực tế của hiệu chuẩn độ lớn đối với đánh giá rung động (nối 5.1.1 với 5.1.2).",
+   "inputs": [{"name": "Bảng sự kiện của Phase E", "kind": "file", "detail": "events.csv(.gz) với khoảng độ lớn theo phương pháp"}],
+   "outputs": [{"name": "Báo cáo exceedance", "kind": "file", "detail": "bảng Brier/missed hazard và biểu đồ reliability"}],
+   "code": [{"file": "512/magnitude_to_shaking.py", "symbol": "main"}],
+   "steps": [
+    {
+     "id": "gmpe-grid",
+     "name": "Lưới ln PGA từ BSSA14",
+     "summary": "Tính trước ln PGA trung vị và σ của BSSA14 trên lưới (M, khoảng cách) bằng OpenQuake.",
+     "does": ["bssa14_ln_pga gọi BooreEtAl2014 của OpenQuake", "GroundMotionGrid nội suy và tính xác suất vượt ngưỡng"],
+     "inputs": [], "outputs": [],
+     "code": [{"file": "512/magnitude_to_shaking.py", "symbol": "bssa14_ln_pga"}, {"file": "512/magnitude_to_shaking.py", "symbol": "GroundMotionGrid"}],
+     "next": ["integrate"],
+     "notes": ["OpenQuake không cài được trên DGX (aarch64, không sudo), nên bước này chạy trên Mac của Thịnh."]
+    },
+    {
+     "id": "integrate",
+     "name": "Tích phân theo độ bất định độ lớn",
+     "summary": "Xác suất vượt ngưỡng = tích phân của xác suất có điều kiện theo phân phối độ lớn của từng phương pháp, so với xác suất tính từ độ lớn tham chiếu.",
+     "does": ["integrated_probability", "evaluate tính MAE, Brier, brier_ref, missed_hazard theo vùng/phương pháp/k", "plot_reliability, write_report"],
+     "inputs": [], "outputs": [{"name": "T8_bssa14 và hình reliability", "kind": "file", "detail": ""}],
+     "code": [{"file": "512/magnitude_to_shaking.py", "symbol": "integrated_probability"}, {"file": "512/magnitude_to_shaking.py", "symbol": "evaluate"}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "ground-motion",
+   "name": "5.1.2: dự đoán rung động nền và bản đồ kịch bản",
+   "summary": "Xây flatfile từ ShakeMap California, fit GMPE dạng BA08 và các mô hình ML, so bằng kiểm tra chéo theo sự kiện, rồi vẽ bản đồ PGA kịch bản cho 3 thành phố Tây Bắc.",
+   "why": "Sản phẩm GIS của gói 5: bản đồ CSV/GeoTIFF/PNG để đưa vào QGIS/WebGIS.",
+   "inputs": [
+    {"name": "ShakeMap USGS", "kind": "network", "detail": "stationlist.json của mọi trận M ≥ 4, California 2010–2025", "refs": [{"file": "512/gm/fetch_shakemap.py", "symbol": "fetch"}]},
+    {"name": "Bản đồ Vs30 toàn cầu USGS", "kind": "dataset", "detail": "data/gm/vs30/global_vs30.grd", "refs": [{"file": "512/gm/vs30.py", "symbol": "download"}]},
+    {"name": "Kịch bản và thành phố", "kind": "config", "detail": "512/config/scenarios.json (mọi kịch bản verified=false)"}
+   ],
+   "outputs": [
+    {"name": "Kết quả mô hình", "kind": "folder", "detail": "512/outputs/<TAG>/metrics.csv, oof_residuals.csv, models/*.joblib, residuals_*.png"},
+    {"name": "Bản đồ", "kind": "file", "detail": "512/outputs/<TAG>/maps_<MAP_MODEL>/<city>_<scenario>_pga.{csv,tif,png}"}
+   ],
+   "code": [{"file": "scripts/dgx/run_512.sh", "start": 1, "end": 37}],
+   "steps": [
+    {
+     "id": "vs30",
+     "name": "Tải và lấy mẫu Vs30",
+     "summary": "Tải bản đồ Vs30 toàn cầu (ước tính theo độ dốc địa hình, ô ~900 m) và lấy mẫu tại trạm hoặc trên lưới thành phố.",
+     "does": ["download tải file .grd", "sample_points nội suy Vs30 tại toạ độ", "grid_over_bbox tạo lưới cho bản đồ"],
+     "inputs": [], "outputs": [{"name": "data/gm/vs30/global_vs30.grd", "kind": "file", "detail": ""}],
+     "code": [{"file": "512/gm/vs30.py", "symbol": "download"}, {"file": "512/gm/vs30.py", "symbol": "sample_points"}, {"file": "512/gm/vs30.py", "symbol": "grid_over_bbox"}],
+     "next": ["flatfile"]
+    },
+    {
+     "id": "flatfile",
+     "name": "Dựng flatfile từ ShakeMap",
+     "summary": "Truy vấn sự kiện, tải stationlist.json của từng ShakeMap, giữ bản ghi có thiết bị đo (bỏ DYFI), lấy thành phần ngang, điền Vs30.",
+     "does": ["query_events lấy danh sách trận theo khung toạ độ và độ lớn", "parse_stationlist đọc PGA, PGV, SA(0,3/1,0/3,0) và khoảng cách; đọc được cả ShakeMap 3.5", "fill_vs30 điền Vs30 còn thiếu từ bản đồ", "save ghi theo schema chung trong flatfile.py"],
+     "inputs": [{"name": "--start, --end, --minmag, --bbox, --components", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "data/gm/shakemap_<TAG>.csv", "kind": "file", "detail": "một dòng cho mỗi cặp (sự kiện, trạm)"}],
+     "code": [{"file": "512/gm/fetch_shakemap.py", "symbol": "fetch"}, {"file": "512/gm/fetch_shakemap.py", "symbol": "parse_stationlist"}, {"file": "512/gm/fetch_shakemap.py", "symbol": "fill_vs30"}, {"file": "512/gm/flatfile.py", "symbol": "save"}],
+     "next": ["features"],
+     "notes": ["Độ lớn lấy theo nhà cung cấp, có thể lẫn ML và Mw."]
+    },
+    {
+     "id": "features",
+     "name": "Lọc và tạo đặc trưng",
+     "summary": "Nạp flatfile, lọc theo khoảng cách (ngưỡng tăng theo M ở bản v2), tạo đặc trưng M, khoảng cách, Vs30, độ sâu và biến mục tiêu ln(Y).",
+     "does": ["load + clean chuẩn hoá cột", "magnitude_distance_limit: 80 km ở M4, thêm 120 km cho mỗi đơn vị M", "feature_frame, target_vector"],
+     "inputs": [{"name": "--flatfile, --distance, --max-dist, --mag-dist-cutoff", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "X, y, nhóm sự kiện", "kind": "in-memory", "detail": ""}],
+     "code": [{"file": "512/gm/flatfile.py", "symbol": "load"}, {"file": "512/gm/train.py", "symbol": "magnitude_distance_limit"}, {"file": "512/gm/features.py", "symbol": "feature_frame"}, {"file": "512/gm/features.py", "symbol": "distance"}],
+     "next": ["models"]
+    },
+    {
+     "id": "models",
+     "name": "Mô hình: GMPE baseline và ML",
+     "summary": "GMPE dạng Boore & Atkinson 2008 (không có số hạng nền phi tuyến) fit trên cùng dữ liệu; RF, HistGradientBoosting, MLP; hybrid = baseline + GBM học trên phần dư.",
+     "does": ["BaselineGMPE.fit: hồi quy tuyến tính cho mỗi độ sâu giả h, chọn h tốt nhất", "HybridGMPE: fit baseline rồi GBM trên phần dư", "make_model tạo mô hình theo tên"],
+     "inputs": [], "outputs": [],
+     "code": [{"file": "512/gm/baseline.py", "symbol": "BaselineGMPE.fit"}, {"file": "512/gm/baseline.py", "symbol": "design"}, {"file": "512/gm/models.py", "symbol": "HybridGMPE"}, {"file": "512/gm/models.py", "symbol": "make_model"}],
+     "next": ["cv"]
+    },
+    {
+     "id": "cv",
+     "name": "Kiểm tra chéo theo sự kiện",
+     "summary": "K-fold chia theo sự kiện, tính RMSE, R², bias và tách τ / φ / σ, thêm σ theo từng khoảng độ lớn; lưu mô hình fit trên toàn bộ dữ liệu.",
+     "does": ["grouped_cv: dự đoán out-of-fold", "residual_components: τ = độ lệch chuẩn của trung bình phần dư mỗi sự kiện, φ = phần còn lại", "sigma_by_magnitude: σ cho M4–4.5, 4.5–5, 5–6, 6–9", "Ghi metrics.csv, oof_residuals.csv, models/<target>_<model>.joblib"],
+     "inputs": [{"name": "--targets, --models, --splits", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "512/outputs/<TAG>/metrics.csv, models/, residuals_*.png", "kind": "file", "detail": ""}],
+     "code": [{"file": "512/gm/train.py", "symbol": "run"}, {"file": "512/gm/evaluate.py", "symbol": "grouped_cv"}, {"file": "512/gm/evaluate.py", "symbol": "residual_components"}, {"file": "512/gm/train.py", "symbol": "sigma_by_magnitude"}],
+     "next": ["maps"],
+     "notes": ["Kết quả v2: baseline RMSE PGA 1,006; hybrid 0,988 nhưng lệch +0,09; ở M ≥ 6 ML kém hơn baseline (σ 0,90 so với 0,74)."]
+    },
+    {
+     "id": "maps",
+     "name": "Bản đồ PGA kịch bản",
+     "summary": "Với mỗi kịch bản và thành phố: lưới 0,005° quanh thành phố, khoảng cách tới nguồn (đứt gãy hữu hạn cho M ≥ 6), dự đoán PGA, ghi CSV/GeoTIFF/PNG.",
+     "does": ["load_config đọc scenarios.json", "rupture_dimensions + finite_fault_distances: đứt gãy chữ nhật thẳng đứng theo Wells & Coppersmith 1994", "scenario_frame + predict_map", "write_outputs ghi CSV, GeoTIFF và PNG có vẽ vết đứt gãy"],
+     "inputs": [{"name": "--model models/pga_<MAP_MODEL>.joblib, --scenario, --city, --vs30-grid", "kind": "cli-arg", "detail": ""}],
+     "outputs": [{"name": "<city>_<scenario>_pga.{csv,tif,png}", "kind": "file", "detail": "trong maps_<MAP_MODEL>/"}],
+     "code": [{"file": "512/gm/scenario.py", "symbol": "run"}, {"file": "512/gm/scenario.py", "symbol": "finite_fault_distances"}, {"file": "512/gm/scenario.py", "symbol": "write_outputs"}, {"file": "scripts/dgx/run_512.sh", "start": 32, "end": 37}],
+     "next": []
+    }
+   ]
+  },
+  {
+   "id": "legacy-phasenet",
+   "name": "Code PhaseNet gốc (phase1)",
+   "summary": "Bản sao mã PhaseNet gốc (TensorFlow) và tài liệu ban đầu, do người khác đưa vào trước khi có pipeline mới.",
+   "why": "Không được các script DGX gọi tới; giữ để tham khảo.",
+   "inputs": [], "outputs": [],
+   "code": [{"file": "511/phase1/phasenet/predict.py", "start": 1, "end": 30}],
+   "steps": []
+  }
+ ],
+ "flows": [
+  {"from": "orchestration", "to": "picker-benchmark", "label": "run_511.sh picker / finetune"},
+  {"from": "orchestration", "to": "e2e-pipeline", "label": "run_511.sh fetch / e2e"},
+  {"from": "orchestration", "to": "dl-magnitude", "label": "run_511.sh magnitude"},
+  {"from": "orchestration", "to": "ground-motion", "label": "run_512.sh"},
+  {"from": "picker-benchmark", "to": "e2e-pipeline", "label": "trọng số picker (best.pt)"},
+  {"from": "dl-magnitude", "to": "e2e-pipeline", "label": "model.pt"},
+  {"from": "dl-magnitude", "to": "calibration-paper", "label": "test/dev_predictions.csv"},
+  {"from": "e2e-pipeline", "to": "calibration-paper", "label": "station_magnitudes.csv"},
+  {"from": "calibration-paper", "to": "phase-f", "label": "khoảng độ lớn (events.csv)"}
+ ],
+ "glossary": [
+  {"term": "Pha P/S, pick", "meaning": "Thời điểm sóng P (dọc) hoặc S (ngang) tới trạm; pick là thời điểm do bộ dò pha đánh dấu."},
+  {"term": "Ghép pha (association)", "meaning": "Gom các pick ở nhiều trạm thuộc cùng một trận động đất."},
+  {"term": "ML, Mw", "meaning": "Độ lớn địa phương (từ biên độ máy Wood-Anderson) và độ lớn mô-men."},
+  {"term": "Flatfile", "meaning": "Bảng mỗi dòng là một bản ghi (sự kiện, trạm) với độ lớn, khoảng cách, Vs30 và các đại lượng rung động."},
+  {"term": "GMPE", "meaning": "Phương trình dự đoán rung động nền theo độ lớn, khoảng cách và điều kiện nền."},
+  {"term": "τ, φ, σ", "meaning": "Độ lệch chuẩn giữa các sự kiện, trong sự kiện, và tổng (đơn vị ln)."},
+  {"term": "Vs30", "meaning": "Vận tốc sóng cắt trung bình 30 m đất trên cùng; đại diện cho điều kiện nền."},
+  {"term": "Conformal, Mondrian", "meaning": "Cách lấy phân vị của sai số trên tập hiệu chuẩn để khoảng dự đoán đạt độ phủ mong muốn; Mondrian lấy riêng cho từng nhóm (ở đây là số trạm k)."}
+ ],
+ "open_questions": [
+  "Kết quả số của Part A và Part B không nằm trong repo; chỉ có trên Spark và trong file zip export.",
+  "Mô hình vận tốc Central Italy và mọi tham số của vùng nw_vietnam là giá trị tạm.",
+  "Thư mục maps_final trong 512/outputs/ca_v2 không được script nào tạo ra; có vẻ là baseline + đứt gãy hữu hạn chạy tay.",
+  "Thư mục 511/phase1 (PhaseNet TensorFlow) không được script nào gọi; có còn dùng không?"
+ ]
+}

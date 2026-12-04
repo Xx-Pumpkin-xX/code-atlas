@@ -1,0 +1,11 @@
+src/**
+test/**
+scripts/**
+node_modules/**
+**/*.map
+tsconfig.json
+.gitignore
+docs/**
+**/__pycache__/**
+examples/**
+*.vsix

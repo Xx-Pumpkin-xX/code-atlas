@@ -1,0 +1,156 @@
+{
+  "name": "code-atlas",
+  "displayName": "Code Atlas",
+  "description": "Đọc một codebase Python/shell, vẽ hệ thống theo từng bộ phận và từng bước, chỉ ra đầu vào/đầu ra, vị trí code, và hỏi Claude để tối ưu hoặc thiết kế lại.",
+  "version": "0.1.0",
+  "publisher": "xx-pumpkin-xx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Xx-Pumpkin-xX/code-atlas"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "architecture",
+    "code map",
+    "python",
+    "claude",
+    "documentation"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeAtlas.open",
+        "title": "Code Atlas: Mở bản đồ hệ thống",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "codeAtlas.analyze",
+        "title": "Code Atlas: Phân tích lại code (bước 1, không cần Claude)"
+      },
+      {
+        "command": "codeAtlas.generateNarrative",
+        "title": "Code Atlas: Nhờ Claude viết diễn giải hệ thống (bước 2)"
+      },
+      {
+        "command": "codeAtlas.importNarrative",
+        "title": "Code Atlas: Nhập diễn giải từ clipboard (cách thủ công)"
+      },
+      {
+        "command": "codeAtlas.checkNarrative",
+        "title": "Code Atlas: Kiểm tra lại các trích dẫn code trong diễn giải"
+      },
+      {
+        "command": "codeAtlas.setApiKey",
+        "title": "Code Atlas: Lưu Anthropic API key"
+      }
+    ],
+    "configuration": {
+      "title": "Code Atlas",
+      "properties": {
+        "codeAtlas.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Python dùng để chạy bộ phân tích (≥ 3.9). Để trống: thử python3, python, py."
+        },
+        "codeAtlas.claudeProvider": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "claude-cli",
+            "anthropic-api",
+            "manual"
+          ],
+          "enumDescriptions": [
+            "Dùng Claude Code CLI nếu có, nếu không thì API key, nếu không nữa thì thủ công",
+            "Claude Code CLI (lệnh `claude`): dùng gói Claude của bạn, không cần API key",
+            "Anthropic API: cần API key (lưu bằng lệnh Code Atlas: Lưu Anthropic API key)",
+            "Thủ công: chép prompt vào clipboard để dán vào Claude, rồi dán kết quả lại"
+          ],
+          "default": "auto",
+          "description": "Cách Code Atlas gọi Claude."
+        },
+        "codeAtlas.claudeCliPath": {
+          "type": "string",
+          "default": "claude",
+          "description": "Đường dẫn tới lệnh Claude Code CLI."
+        },
+        "codeAtlas.model": {
+          "type": "string",
+          "default": "claude-sonnet-5-5",
+          "description": "Model dùng khi gọi qua Anthropic API (hoặc truyền --model cho CLI nếu khác rỗng)."
+        },
+        "codeAtlas.language": {
+          "type": "string",
+          "enum": [
+            "vi",
+            "en"
+          ],
+          "default": "vi",
+          "description": "Ngôn ngữ của diễn giải và gợi ý."
+        },
+        "codeAtlas.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Thư mục/glob bỏ qua khi phân tích (ngoài .gitignore), ví dụ [\"vendor\", \"notebooks/old\"]."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codeAtlas",
+          "title": "Code Atlas",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "codeAtlas": [
+        {
+          "id": "codeAtlas.home",
+          "name": "Bắt đầu"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "codeAtlas.open"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "codeAtlas.home",
+        "contents": "Code Atlas đọc code Python/shell của thư mục đang mở và vẽ hệ thống theo từng bộ phận, từng bước.\n[Mở bản đồ hệ thống](command:codeAtlas.open)\nBước 1 chạy trên máy, không cần Claude: tìm hàm, file vào/ra, script nào gọi script nào.\n[Phân tích lại code](command:codeAtlas.analyze)\nBước 2: Claude đọc kết quả bước 1 và viết diễn giải (bộ phận → bước → code).\n[Nhờ Claude viết diễn giải](command:codeAtlas.generateNarrative)\n[Nhập diễn giải từ clipboard](command:codeAtlas.importNarrative)\nCách gọi Claude: Claude Code CLI (nếu có lệnh `claude`), API key, hoặc thủ công qua clipboard. Đổi trong Settings → Code Atlas.\n[Lưu Anthropic API key](command:codeAtlas.setApiKey)"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test:py": "python3 -m unittest discover -s test -p 'test_*.py'",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
+  },
+  "icon": "media/icon.png"
+}
